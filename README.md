@@ -35,6 +35,17 @@ Testes do motor de cálculo: `npm test` (Node 18+).
 5. **Custo por km** é calculado pelo custo médio do combustível presente no tanque, e não pelo preço do combustível comprado no fechamento. O valor pago também é mostrado.
 6. **Integridade:** hodômetro repetido, consumo implausível ou a marcação “houve abastecimento não registrado antes” invalidam o ciclo afetado. Esses ciclos ficam visíveis, mas fora das médias.
 
+## Tipos de combustível
+
+Gasolina comum, gasolina aditivada, gasolina Podium, etanol comum e etanol aditivado. O Painel mostra sempre **Gasolina total** e **Etanol total**; o ajuste **Detalhar tipos** (em Mais › Preferências ou no chip do Painel/Comparar) acrescenta as linhas de cada tipo no Painel, Histórico, Comparar e Calculadora, recalculando tudo a partir do histórico.
+
+- Um ciclo puro é atribuído a um tipo quando ele soma ≥ 80% do volume que abasteceu o trecho (tanque cheio inicial + parciais); senão aparece como “tipos misturados”. Os totais incluem todos.
+- Registros e backups antigos (`gasolina`, `etanol`) continuam válidos e contam como comum. A chave `gasolina_premium` foi mantida e agora se chama “Gasolina Podium”.
+
+## Ranking de postos
+
+Em Comparar › Postos (recolhido por padrão, só aparece se algum abastecimento tiver posto). Mostra R$/L (todas as compras), km/L e R$/km (ciclos puros abastecidos no posto, ≥ 80% do volume do trecho), ordenado por R$/km. Postos com menos de 3 ciclos ficam marcados como “poucos dados” e vão depois. Nomes iguais com maiúsculas, acentos ou espaços diferentes são agrupados.
+
 ## Backup
 
 - **Backup .json** com soma SHA-256, conferida na restauração. Registros inválidos são descartados e relatados.

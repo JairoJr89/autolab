@@ -149,3 +149,65 @@ test('custo do ciclo usa o preço do combustível consumido, não o comprado no 
   assert.ok(Math.abs(last.cost - 160) < 1e-6);       // 40 L × R$ 4
   assert.ok(Math.abs(last.purchased - 240) < 1e-6);  // 40 L × R$ 6 pago
 });
+
+/* ---------- tipos: comum / aditivada / Podium ---------- */
+
+test('registros antigos (gasolina/etanol) continuam válidos e contam como comum', () => {
+  n = 0;
+  const list = [F(0, 40, 'gasolina'), F(500, 40, 'gasolina'), F(1000, 40, 'gasolina')];
+  const r = analyze({ ...V, initialFuel: 'gasolina' }, list);
+  assert.equal(r.cycles.length, 2);
+  assert.ok(r.cycles.every((c) => c.fuelKey === 'gasolina'));
+  assert.equal(r.stats.bySub.gasolina.count, 2);
+  assert.equal(r.stats.byClass.G.count, 2);
+});
+
+test('ciclo puro é atribuído ao tipo que abasteceu o trecho, não ao do fechamento', () => {
+  n = 0;
+  const list = [F(0, 40, 'gasolina'), F(500, 40, 'gasolina_premium'), F(1000, 40, 'gasolina_premium'), F(1500, 40, 'gasolina_premium')];
+  const r = analyze({ ...V, initialFuel: 'gasolina' }, list);
+  assert.deepEqual(r.cycles.map((c) => c.fuelKey), ['gasolina', 'gasolina_premium', 'gasolina_premium']);
+  assert.equal(r.stats.bySub.gasolina_premium.count, 2);
+  assert.equal(r.stats.byClass.G.count, 3); // total não diferencia
+});
+
+test('tipos misturados no trecho ficam fora do detalhamento, mas dentro do total', () => {
+  n = 0;
+  const list = [F(0, 30, 'gasolina'), F(200, 20, 'gasolina_aditivada', false), F(600, 40, 'gasolina')];
+  const r = analyze({ ...V, initialFuel: 'gasolina' }, list);
+  assert.equal(r.cycles[0].cls, 'G');
+  assert.equal(r.cycles[0].fuelKey, null); // 30 comum + 20 aditivada: nenhum chega a 80%
+  assert.equal(r.stats.mixedSub.G.count, 1);
+  assert.equal(r.stats.byClass.G.count, 1);
+});
+
+test('etanol aditivado: compras por tipo e total por categoria', () => {
+  n = 0;
+  const list = [F(0, 40, 'etanol'), F(400, 40, 'etanol_aditivado'), F(800, 40, 'etanol_aditivado')];
+  const r = analyze({ ...V, initialFuel: 'etanol' }, list);
+  assert.equal(r.cycles[1].fuelKey, 'etanol_aditivado');
+  assert.equal(r.stats.byCat.E.count, 3);
+  assert.equal(r.stats.byFuel.etanol_aditivado.count, 2);
+  assert.ok(r.stats.lastPrice.etanol_aditivado && r.stats.lastPrice.E);
+});
+
+/* ---------- ranking de postos ---------- */
+
+test('ranking de postos: R$/km dos ciclos abastecidos em cada posto, nomes normalizados', async () => {
+  const { stationRanking } = await import('../js/calc.js');
+  n = 0;
+  const S = (o, v, st, price) => F(o, v, 'gasolina', true, { station: st, unitPrice: price });
+  const list = [
+    S(0, 40, 'Posto A', 5.7), S(400, 40, 'posto  a', 5.7), S(800, 40, 'Posto B', 5.9), // A: 2 ciclos a 10 km/L
+    S(1320, 40, 'Posto B', 5.9), S(1840, 40, 'Posto B', 5.9), S(2360, 40, 'Posto B', 5.9), // B: 3 ciclos a 13 km/L
+  ];
+  const r = analyze({ ...V, initialFuel: 'gasolina' }, list);
+  const rk = stationRanking(r.fuelings, r.cycles, 'G');
+  assert.equal(rk.length, 2);
+  assert.equal(rk[0].name, 'Posto B');
+  assert.equal(rk[0].reliable, true);
+  assert.equal(rk[0].kmpl, 13);
+  assert.equal(rk[1].count, 2);         // "Posto A" e "posto  a" são o mesmo
+  assert.equal(rk[1].reliable, false);  // poucos ciclos
+  assert.equal(stationRanking(r.fuelings, r.cycles, 'E').length, 0);
+});

@@ -1,5 +1,5 @@
 // AutoLab — service worker: funcionamento offline (cache-first para o app shell).
-const VERSION = 'autolab-v2';
+const VERSION = 'autolab-v3';
 const ASSETS = [
   './', './index.html', './css/app.css', './js/app.js', './js/calc.js', './js/store.js', './js/charts.js',
   './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
