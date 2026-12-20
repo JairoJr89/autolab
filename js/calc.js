@@ -15,11 +15,30 @@
  */
 
 export const FUELS = {
-  gasolina: { label: 'Gasolina comum', short: 'Gasolina', cat: 'G', e: 0 },
-  gasolina_aditivada: { label: 'Gasolina aditivada', short: 'Gas. aditivada', cat: 'G', e: 0 },
-  gasolina_premium: { label: 'Gasolina premium', short: 'Gas. premium', cat: 'G', e: 0 },
-  etanol: { label: 'Etanol', short: 'Etanol', cat: 'E', e: 1 },
+  // As chaves são gravadas nos registros e nos backups: não renomear.
+  // Registros antigos ("gasolina", "etanol") continuam válidos e contam como "comum".
+  gasolina: { label: 'Gasolina comum', short: 'Gas. comum', cat: 'G', sub: 'comum', e: 0 },
+  gasolina_aditivada: { label: 'Gasolina aditivada', short: 'Gas. aditivada', cat: 'G', sub: 'aditivada', e: 0 },
+  gasolina_premium: { label: 'Gasolina Podium', short: 'Gas. Podium', cat: 'G', sub: 'podium', e: 0 },
+  etanol: { label: 'Etanol comum', short: 'Etanol comum', cat: 'E', sub: 'comum', e: 1 },
+  etanol_aditivado: { label: 'Etanol aditivado', short: 'Etanol aditivado', cat: 'E', sub: 'aditivada', e: 1 },
 };
+
+/** Tipos de cada categoria, na ordem de exibição. */
+export const FUELS_BY_CAT = {
+  G: Object.keys(FUELS).filter((k) => FUELS[k].cat === 'G'),
+  E: Object.keys(FUELS).filter((k) => FUELS[k].cat === 'E'),
+};
+
+/** Nome de exibição: categoria (Gasolina/Etanol) ou o tipo detalhado. */
+export const fuelName = (key, detailed = true) => {
+  const f = FUELS[key];
+  if (!f) return '—';
+  return detailed ? f.short : (f.cat === 'G' ? 'Gasolina' : 'Etanol');
+};
+
+/** Fração mínima do volume para atribuir um ciclo puro a um único tipo. */
+export const SUBTYPE_SHARE = 0.8;
 
 export const CLASSES = {
   G: { label: 'Gasolina', desc: 'Tanque com gasolina (fração de etanol hidratado dentro da tolerância).' },
@@ -310,6 +329,7 @@ function buildCycle(fl, a, b, compStart, priceStart, C, opts, hasError) {
   const transition = cls === 'M' || cls === 'U';
   // Combustível comprado no fechamento ≠ combustível efetivamente consumido no trecho
   const endCat = fuelCat(end.fuel);
+  const fuelKey = cycleFuelKey(start, fills, cls);
   const boughtDiffers = (cls === 'G' || cls === 'E') && endCat && endCat !== cls;
 
   return {
@@ -334,11 +354,34 @@ function buildCycle(fl, a, b, compStart, priceStart, C, opts, hasError) {
     tankAfter,
     tankPriceAfter,
     cls,
+    fuelKey,       // tipo (comum/aditivada/Podium) consumido, se identificável; senão null
     transition,
     boughtDiffers,
     valid,
     flags,
   };
+}
+
+/**
+ * Tipo de combustível (subtipo) rodado num ciclo puro. O trecho é percorrido com o
+ * que entrou no tanque cheio inicial e nos parciais intermediários (o fechamento
+ * só repõe). Se um único tipo da mesma categoria soma ≥ 80% desse volume, o ciclo
+ * é atribuído a ele; caso contrário fica como "tipos misturados" (null).
+ */
+export function cycleFuelKey(start, fills, cls) {
+  if (cls !== 'G' && cls !== 'E') return null;
+  const src = [start, ...fills.slice(0, -1)];
+  const vol = {};
+  let tot = 0;
+  for (const f of src) {
+    const w = f.volume > 0 ? f.volume : 0;
+    tot += w;
+    if (fuelCat(f.fuel) === cls) vol[f.fuel] = (vol[f.fuel] || 0) + w;
+  }
+  if (!(tot > 0)) return null;
+  let best = null;
+  for (const k of Object.keys(vol)) if (!best || vol[k] > vol[best]) best = k;
+  return best && vol[best] / tot >= SUBTYPE_SHARE - EPS ? best : null;
 }
 
 /** Agregação ponderada: Σ km / Σ L. */
@@ -362,10 +405,16 @@ function computeStats(vehicle, fl, cycles, opts) {
   const byClass = {};
   for (const k of Object.keys(CLASSES)) byClass[k] = aggregate(valid.filter((c) => c.cls === k));
   const overall = aggregate(valid);
+  // Por tipo (comum/aditivada/Podium), só ciclos puros atribuídos a um único tipo
+  const bySub = {};
+  for (const k of Object.keys(FUELS)) bySub[k] = aggregate(valid.filter((c) => c.fuelKey === k));
+  const mixedSub = {};
+  for (const k of ['G', 'E']) mixedSub[k] = aggregate(valid.filter((c) => c.cls === k && !c.fuelKey));
 
   const C = Number(vehicle.tankCapacity) || 0;
   const autonomy = {};
   for (const k of ['G', 'E']) autonomy[k] = C > 0 && Number.isFinite(byClass[k].kmpl) ? C * byClass[k].kmpl : NaN;
+  for (const k of Object.keys(FUELS)) autonomy[k] = C > 0 && Number.isFinite(bySub[k].kmpl) ? C * bySub[k].kmpl : NaN;
 
   const ratio = Number.isFinite(byClass.G.kmpl) && Number.isFinite(byClass.E.kmpl) ? byClass.E.kmpl / byClass.G.kmpl : NaN;
 
@@ -376,31 +425,43 @@ function computeStats(vehicle, fl, cycles, opts) {
   const byFuel = {};
   for (const f of fl) {
     const m = String(f.date).slice(0, 7);
-    byMonth[m] = byMonth[m] || { total: 0, volume: 0, G: 0, E: 0 };
+    byMonth[m] = byMonth[m] || { total: 0, volume: 0, G: 0, E: 0, byFuel: {} };
     const t = fuelingTotal(f);
     byMonth[m].total += t;
     byMonth[m].volume += f.volume || 0;
     const cat = fuelCat(f.fuel);
     if (cat) byMonth[m][cat] += t;
+    if (FUELS[f.fuel]) byMonth[m].byFuel[f.fuel] = (byMonth[m].byFuel[f.fuel] || 0) + t;
     byFuel[f.fuel] = byFuel[f.fuel] || { total: 0, volume: 0, count: 0 };
     byFuel[f.fuel].total += t;
     byFuel[f.fuel].volume += f.volume || 0;
     byFuel[f.fuel].count += 1;
   }
   for (const k of Object.keys(byFuel)) byFuel[k].avgPrice = byFuel[k].volume > 0 ? byFuel[k].total / byFuel[k].volume : NaN;
+  // Compras por categoria (Gasolina total / Etanol total)
+  const byCat = {};
+  for (const cat of ['G', 'E']) {
+    const b = { total: 0, volume: 0, count: 0 };
+    for (const k of FUELS_BY_CAT[cat]) if (byFuel[k]) { b.total += byFuel[k].total; b.volume += byFuel[k].volume; b.count += byFuel[k].count; }
+    b.avgPrice = b.volume > 0 ? b.total / b.volume : NaN;
+    byCat[cat] = b;
+  }
 
   const lastPrice = {};
   for (const f of fl) {
     const cat = fuelCat(f.fuel);
     const p = Number.isFinite(f.unitPrice) && f.unitPrice > 0 ? f.unitPrice : (f.volume > 0 ? fuelingTotal(f) / f.volume : NaN);
     if (cat && Number.isFinite(p)) {
-      if (!lastPrice[cat] || String(f.date) >= lastPrice[cat].date) lastPrice[cat] = { price: p, date: f.date };
+      // chave da categoria (G/E) e do tipo (gasolina_aditivada…)
+      for (const k of [cat, f.fuel]) if (!lastPrice[k] || String(f.date) >= lastPrice[k].date) lastPrice[k] = { price: p, date: f.date };
     }
   }
 
   return {
     overall,
     byClass,
+    bySub,
+    mixedSub,
     autonomy,
     ratio,
     ratioReliable: byClass.G.count >= 3 && byClass.E.count >= 3,
@@ -409,6 +470,7 @@ function computeStats(vehicle, fl, cycles, opts) {
     distanceRecorded: fl.length > 1 ? fl[fl.length - 1].odometer - fl[0].odometer : 0,
     byMonth,
     byFuel,
+    byCat,
     lastPrice,
     cyclesTotal: cycles.length,
     cyclesValid: valid.length,

@@ -16,7 +16,7 @@ export function emptyState() {
     schema: SCHEMA,
     vehicles: [],
     fuelings: [],
-    settings: { theme: 'system', activeVehicleId: null, purityTol: 0.05, defaultRatio: 0.7 },
+    settings: { theme: 'system', activeVehicleId: null, purityTol: 0.05, defaultRatio: 0.7, detailSubtypes: false },
     updatedAt: Date.now(),
   };
 }
@@ -216,6 +216,8 @@ export function normalizeState(raw) {
     activeVehicleId: vIds.has(s.activeVehicleId) ? s.activeVehicleId : (st.vehicles[0] ? st.vehicles[0].id : null),
     purityTol: num(s.purityTol) >= 0 && num(s.purityTol) <= 0.2 ? num(s.purityTol) : 0.05,
     defaultRatio: num(s.defaultRatio) > 0.5 && num(s.defaultRatio) < 1 ? num(s.defaultRatio) : 0.7,
+    // detalhar comum / aditivada / Podium nas telas (backups antigos: desligado)
+    detailSubtypes: s.detailSubtypes === true,
   };
   st.updatedAt = num(raw.updatedAt) || Date.now();
   return { state: st, errors };

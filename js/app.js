@@ -1,5 +1,5 @@
 import {
-  FUELS, CLASSES, DEFAULTS, analyze, viability, parseNum, parseOdometer, fuelingTotal, round, sortFuelings, classify,
+  FUELS, FUELS_BY_CAT, fuelName, CLASSES, DEFAULTS, analyze, viability, parseNum, parseOdometer, fuelingTotal, round, sortFuelings, classify,
 } from './calc.js';
 import {
   openStore, loadState, saveState, snapshot, autoSnapshot, listSnapshots, getSnapshot, buildBackup, parseBackup, uid,
@@ -9,7 +9,7 @@ import { cycleChart, monthlyChart } from './charts.js';
 /* ======================= estado ======================= */
 let state;
 let storeInfo;
-const ui = { view: 'dashboard', histTab: 'fuelings', calc: { pG: '', pE: '', mode: null, custom: '' } };
+const ui = { view: 'dashboard', histTab: 'fuelings', calc: { pG: '', pE: '', mode: null, custom: '', gKey: 'gasolina', eKey: 'etanol' } };
 let cache = { key: null, result: null };
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -59,6 +59,13 @@ const ICON = {
 /* ======================= dados derivados ======================= */
 const activeVehicle = () => state.vehicles.find((v) => v.id === state.settings.activeVehicleId) || null;
 const calcOpts = () => ({ purityTol: state.settings.purityTol, defaultRatio: state.settings.defaultRatio });
+/** Detalhar comum / aditivada / Podium nas telas (ajuste em Mais › Preferências ou no Painel). */
+const detailed = () => !!state.settings.detailSubtypes;
+const CAT_TOTAL = { G: 'Gasolina total', E: 'Etanol total' };
+const subRowsOf = (cat) => FUELS_BY_CAT[cat];
+const toggleDetail = () => commit((s) => { s.settings.detailSubtypes = !s.settings.detailSubtypes; });
+const detailChip = () => `<button class="chip ${detailed() ? 'on' : ''}" data-detail aria-pressed="${detailed()}">Detalhar tipos</button>`;
+const bindDetailChips = (root) => $$('[data-detail]', root).forEach((b) => b.addEventListener('click', toggleDetail));
 
 function getAnalysis() {
   const v = activeVehicle();
@@ -221,14 +228,19 @@ function viewDashboard(view) {
   }
 
   // por combustível
-  html += '<h2>Consumo por combustível consumido</h2><div class="card">';
+  html += `<div class="h2-row"><h2>Consumo por combustível consumido</h2>${detailChip()}</div><div class="card">`;
+  const consRow = (dot, title, b, aut, sub = false) => `<div class="fuel-row${sub ? ' sub' : ''}"><span class="dot ${dot}"></span>
+      <div class="name"><b>${esc(title)}</b><div class="xs muted">${b.count ? `${b.count} ciclo(s) · ${km(b.distance)} · ${brl(b.costPerKm, 3)}/km` : 'sem ciclos medidos'}${Number.isFinite(aut) ? ` · autonomia ≈ ${km(aut)}` : ''}</div></div>
+      <div class="big">${fmt(b.kmpl, 1)} <span class="xs muted">km/L</span></div></div>`;
   const rows = ['G', 'E', 'M', 'U'].filter((k) => k === 'G' || k === 'E' || s.byClass[k].count);
   html += rows.map((k) => {
-    const b = s.byClass[k];
-    const aut = s.autonomy[k];
-    return `<div class="fuel-row"><span class="dot ${k}"></span>
-      <div class="name"><b>${CLASSES[k].label}</b><div class="xs muted">${b.count ? `${b.count} ciclo(s) · ${km(b.distance)} · ${brl(b.costPerKm, 3)}/km` : 'sem ciclos medidos'}${Number.isFinite(aut) ? ` · autonomia ≈ ${km(aut)}` : ''}</div></div>
-      <div class="big">${fmt(b.kmpl, 1)} <span class="xs muted">km/L</span></div></div>`;
+    if (k !== 'G' && k !== 'E') return consRow(k, CLASSES[k].label, s.byClass[k], s.autonomy[k]);
+    let out = consRow(k, CAT_TOTAL[k], s.byClass[k], s.autonomy[k]);
+    if (detailed()) {
+      out += subRowsOf(k).map((fk) => consRow(k, FUELS[fk].label, s.bySub[fk], s.autonomy[fk], true)).join('');
+      if (s.mixedSub[k].count) out += consRow(k, `${k === 'G' ? 'Gasolina' : 'Etanol'}: tipos misturados`, s.mixedSub[k], NaN, true);
+    }
+    return out;
   }).join('');
   if (Number.isFinite(s.ratio)) {
     html += `<div class="fuel-row"><div class="name"><b>Relação etanol / gasolina</b><div class="xs muted">${s.ratioReliable ? 'medida neste veículo' : 'poucos ciclos: valor ainda preliminar'}</div></div><div class="big">${pct(s.ratio, 1)}</div></div>`;
@@ -237,6 +249,9 @@ function viewDashboard(view) {
   if (s.cyclesTransition) {
     html += `<p class="xs muted" style="margin:6px 2px 0">${s.cyclesTransition} ciclo(s) de transição/mistura separados das médias de gasolina e etanol.</p>`;
   }
+
+  // compras por combustível
+  html += `<h2>Compras por combustível</h2><div class="card">${purchaseRows(s)}</div>`;
 
   // tanque atual
   html += `<h2>Tanque atual (estimativa)</h2><div class="card">
@@ -263,6 +278,7 @@ function viewDashboard(view) {
   }
   view.innerHTML = html;
 
+  bindDetailChips(view);
   if ($('#seeIssues')) $('#seeIssues').onclick = (e) => { e.preventDefault(); ui.view = 'history'; ui.histTab = 'fuelings'; render(); };
   $$('[data-cycle]', view).forEach((b) => b.addEventListener('click', () => cycleDetail(b.dataset.cycle)));
 
@@ -277,9 +293,19 @@ function viewDashboard(view) {
   const months = lastMonths(12).map((key) => {
     const m = s.byMonth[key] || { G: 0, E: 0, total: 0, volume: 0 };
     return { key, label: monthLabel(key), G: m.G, E: m.E,
-      html: `<b>${monthLabel(key, true)}</b><br>Total ${brl(m.total)}<br>Gasolina ${brl(m.G)} · Etanol ${brl(m.E)}<br>${fmt(m.volume, 1)} L` };
+      html: `<b>${monthLabel(key, true)}</b><br>Total ${brl(m.total)}<br>Gasolina ${brl(m.G)} · Etanol ${brl(m.E)}${detailed() && m.byFuel
+        ? Object.keys(FUELS).filter((fk) => m.byFuel[fk]).map((fk) => `<br><span class="muted">${esc(FUELS[fk].short)} ${brl(m.byFuel[fk])}</span>`).join('') : ''}<br>${fmt(m.volume, 1)} L` };
   });
   monthlyChart($('#chMonths'), months, (y) => fmt(y, 0));
+}
+
+/** Linhas de compras: Gasolina total / Etanol total e, se detalhado, cada tipo. */
+function purchaseRows(s) {
+  const row = (dot, title, b, sub = false) => `<div class="fuel-row${sub ? ' sub' : ''}"><span class="dot ${dot}"></span>
+    <div class="name"><b>${esc(title)}</b><div class="xs muted">${b && b.count ? `${b.count} abast. · ${fmt(b.volume, 0)} L · ${brl(b.avgPrice, 3)}/L` : 'sem compras'}</div></div>
+    <div class="big">${brl(b ? b.total : 0, 0)}</div></div>`;
+  return ['G', 'E'].map((cat) => row(cat, CAT_TOTAL[cat], s.byCat[cat])
+    + (detailed() ? subRowsOf(cat).map((fk) => row(cat, FUELS[fk].label, s.byFuel[fk], true)).join('') : '')).join('');
 }
 
 function lastMonths(n) {
@@ -296,7 +322,7 @@ function cycleItem(c) {
   const flags = c.flags.length ? `<span class="badge ${c.valid ? 'warn' : 'err'}">${c.valid ? 'atenção' : 'inválido'}</span>` : '';
   return `<button class="item" data-cycle="${esc(c.id)}">
     <div class="main"><div class="title">${fmt(c.kmpl, 2)} km/L ${clsBadge(c.cls)} ${flags}</div>
-      <div class="meta">${fdate(c.startDate)} → ${fdate(c.endDate)} · ${km(c.distance)} · ${fmt(c.volume, 2)} L${c.partials ? ` · ${c.partials} parcial(is)` : ''}</div></div>
+      <div class="meta">${detailed() && (c.cls === 'G' || c.cls === 'E') ? `${c.fuelKey ? esc(FUELS[c.fuelKey].short) : 'tipos misturados'} · ` : ''}${fdate(c.startDate)} → ${fdate(c.endDate)} · ${km(c.distance)} · ${fmt(c.volume, 2)} L${c.partials ? ` · ${c.partials} parcial(is)` : ''}</div></div>
     <div class="right"><div class="v">${brl(c.costPerKm, 3)}</div><div class="xs muted">por km</div></div></button>`;
 }
 
@@ -327,7 +353,7 @@ function viewHistory(view) {
           const cat = FUELS[f.fuel].cat;
           return `<button class="item" data-f="${esc(f.id)}">
             <span class="dot ${cat}"></span>
-            <div class="main"><div class="title">${esc(FUELS[f.fuel].short)}
+            <div class="main"><div class="title">${esc(fuelName(f.fuel, detailed()))}
               <span class="badge ${f.full ? 'full' : ''}">${f.full ? 'Completo' : 'Parcial'}</span>
               ${f.missedBefore ? '<span class="badge warn">anterior não registrado</span>' : ''}
               ${lvl ? `<span class="badge ${lvl}">${lvl === 'err' ? 'erro' : 'aviso'}</span>` : ''}</div>
@@ -361,8 +387,8 @@ function cycleDetail(id) {
     </div>
     <div class="card" style="margin-top:10px">
       <div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>Combustível consumido</b>${clsBadge(c.cls)}</div>
-      <div class="small muted" style="margin-top:4px">${esc(compText(c.burned))}</div>${compBar(c.burned)}
-      ${c.boughtDiffers ? `<p class="xs muted" style="margin:8px 0 0">O combustível comprado no fechamento (${esc(FUELS[fills[fills.length - 1].fuel].short)}) não foi o consumido neste trecho; ele afeta o próximo ciclo.</p>` : ''}
+      <div class="small muted" style="margin-top:4px">${esc(compText(c.burned))}${(c.cls === 'G' || c.cls === 'E') ? ` · tipo: <b>${c.fuelKey ? esc(FUELS[c.fuelKey].label) : 'misturado'}</b>` : ''}</div>${compBar(c.burned)}
+      ${c.boughtDiffers ? `<p class="xs muted" style="margin:8px 0 0">O combustível comprado no fechamento (${esc(fuelName(fills[fills.length - 1].fuel, detailed()))}) não foi o consumido neste trecho; ele afeta o próximo ciclo.</p>` : ''}
       <p class="xs muted" style="margin:8px 0 0">No início: ${esc(compText(c.compStart))} · Após o fechamento: ${esc(compText(c.tankAfter))}</p>
     </div>
     ${c.flags.map((f) => `<div class="alert ${c.valid ? 'warn' : 'err'}" style="margin-top:10px">${ICON.warn}<div>${esc(f)}</div></div>`).join('')}
@@ -374,7 +400,7 @@ function cycleDetail(id) {
     </div>
     <h2>Abastecimentos do ciclo</h2>
     <div class="list">${[start, ...fills].map((f, i) => `<div class="item static"><span class="dot ${FUELS[f.fuel].cat}"></span>
-      <div class="main"><div class="title">${esc(FUELS[f.fuel].short)} <span class="badge ${f.full ? 'full' : ''}">${f.full ? 'Completo' : 'Parcial'}</span>${i === 0 ? '<span class="badge">início</span>' : ''}</div>
+      <div class="main"><div class="title">${esc(fuelName(f.fuel, detailed()))} <span class="badge ${f.full ? 'full' : ''}">${f.full ? 'Completo' : 'Parcial'}</span>${i === 0 ? '<span class="badge">início</span>' : ''}</div>
       <div class="meta">${fdate(f.date)} · ${km(f.odometer)}</div></div>
       <div class="right"><div class="v">${fmt(f.volume, 2)} L</div><div class="xs muted">${i === 0 ? 'não somado' : brl(fuelingTotal(f))}</div></div></div>`).join('')}</div>`;
   openSheet('Detalhes do ciclo', html);
@@ -386,14 +412,20 @@ function viewCompare(view) {
   if (!v) return noVehicle(view);
   const a = getAnalysis();
   const s = a.stats;
-  let html = '<h1>Comparação de combustíveis</h1>';
+  let html = `<div class="h2-row"><h1>Comparação de combustíveis</h1>${detailChip()}</div>`;
   if (!s.overall.count) {
     html += `<div class="alert info">${ICON.info}<div>Ainda não há ciclos válidos. São necessários pelo menos dois abastecimentos completos.</div></div>`;
   }
   const keys = ['G', 'E', 'M', 'U'];
   html += `<div class="card"><div class="table-wrap"><table>
     <thead><tr><th>Consumido</th><th>Ciclos</th><th>km</th><th>Litros</th><th>km/L</th><th>L/100km</th><th>R$/km</th></tr></thead><tbody>
-    ${keys.map((k) => { const b = s.byClass[k]; return `<tr><td><span class="dot ${k}"></span> ${CLASSES[k].label}</td><td>${b.count}</td><td>${fmt(b.distance, 0)}</td><td>${fmt(b.volume, 1)}</td><td><b>${fmt(b.kmpl, 2)}</b></td><td>${fmt(b.l100, 2)}</td><td>${fmt(b.costPerKm, 3)}</td></tr>`; }).join('')}
+    ${keys.map((k) => {
+      const tr = (label, b, sub = false) => `<tr${sub ? ' class="sub"' : ''}><td><span class="dot ${k}"></span> ${esc(label)}</td><td>${b.count}</td><td>${fmt(b.distance, 0)}</td><td>${fmt(b.volume, 1)}</td><td><b>${fmt(b.kmpl, 2)}</b></td><td>${fmt(b.l100, 2)}</td><td>${fmt(b.costPerKm, 3)}</td></tr>`;
+      if (k !== 'G' && k !== 'E') return tr(CLASSES[k].label, s.byClass[k]);
+      return tr(CAT_TOTAL[k], s.byClass[k]) + (detailed()
+        ? subRowsOf(k).map((fk) => tr(FUELS[fk].label, s.bySub[fk], true)).join('') + (s.mixedSub[k].count ? tr('tipos misturados', s.mixedSub[k], true) : '')
+        : '');
+    }).join('')}
     <tr><td><b>Todos válidos</b></td><td>${s.overall.count}</td><td>${fmt(s.overall.distance, 0)}</td><td>${fmt(s.overall.volume, 1)}</td><td><b>${fmt(s.overall.kmpl, 2)}</b></td><td>${fmt(s.overall.l100, 2)}</td><td>${fmt(s.overall.costPerKm, 3)}</td></tr>
     </tbody></table></div>
     <p class="xs muted" style="margin:8px 0 0">Médias ponderadas pelo volume (Σ km ÷ Σ L). ${s.cyclesTotal - s.cyclesValid} ciclo(s) inválido(s) excluído(s).</p></div>`;
@@ -410,14 +442,15 @@ function viewCompare(view) {
   }
   html += '</div>';
 
-  const fuels = Object.keys(s.byFuel);
-  if (fuels.length) {
+  if (Object.keys(s.byFuel).length) {
+    const tr = (cat, label, b, sub = false) => `<tr${sub ? ' class="sub"' : ''}><td><span class="dot ${cat}"></span> ${esc(label)}</td><td>${b ? b.count : 0}</td><td>${fmt(b ? b.volume : 0, 1)}</td><td>${fmt(b ? b.total : 0, 2)}</td><td>${fmt(b ? b.avgPrice : NaN, 3)}</td></tr>`;
     html += `<h2>Compras por tipo</h2><div class="card"><div class="table-wrap"><table><thead><tr><th>Combustível</th><th>Abast.</th><th>Litros</th><th>Total</th><th>R$/L médio</th></tr></thead><tbody>
-      ${fuels.map((k) => { const b = s.byFuel[k]; return `<tr><td><span class="dot ${FUELS[k].cat}"></span> ${esc(FUELS[k].short)}</td><td>${b.count}</td><td>${fmt(b.volume, 1)}</td><td>${fmt(b.total, 2)}</td><td>${fmt(b.avgPrice, 3)}</td></tr>`; }).join('')}
+      ${['G', 'E'].map((cat) => tr(cat, CAT_TOTAL[cat], s.byCat[cat]) + (detailed() ? subRowsOf(cat).map((fk) => tr(cat, FUELS[fk].label, s.byFuel[fk], true)).join('') : '')).join('')}
       </tbody></table></div><p class="xs muted" style="margin:8px 0 0">Preço médio ponderado pelo volume. Compras não equivalem ao consumo de cada combustível.</p></div>`;
   }
   html += methodology();
   view.innerHTML = html;
+  bindDetailChips(view);
 }
 
 function methodology() {
@@ -428,6 +461,7 @@ function methodology() {
     <p><b>Custo por km.</b> Cada ciclo é valorado pelo custo médio do combustível que estava no tanque (média ponderada dos preços pagos), e não pelo preço do combustível comprado no fechamento. O valor pago no ciclo também é exibido.</p>
     <p><b>Médias.</b> Sempre ponderadas pelo volume: Σ km ÷ Σ L. Nunca a média simples dos valores de km/L.</p>
     <p><b>Integridade.</b> Hodômetro repetido, consumo implausível (fora de ${DEFAULTS.minKmpl}–${DEFAULTS.maxKmpl} km/L) ou abastecimento não registrado invalidam o ciclo afetado, que fica visível mas fora das médias.</p>
+    <p><b>Tipos (comum, aditivada, Podium).</b> Os totais de gasolina e de etanol somam todos os tipos. No detalhamento, um ciclo puro é atribuído a um tipo quando ele responde por pelo menos 80% do volume que abasteceu o trecho (o tanque cheio inicial e os parciais); se não, aparece como “tipos misturados”. Registros antigos sem tipo contam como comum.</p>
     <p><b>Gasolina.</b> A gasolina comum brasileira já contém etanol anidro por lei; aqui “etanol” refere-se ao etanol hidratado vendido na bomba.</p></details>`;
 }
 
@@ -436,26 +470,42 @@ function viewCalc(view) {
   const v = activeVehicle();
   const a = v ? getAnalysis() : null;
   const s = a ? a.stats : null;
-  const measured = s && Number.isFinite(s.ratio);
+  // Com o detalhamento ligado, compara os tipos escolhidos (ex.: Podium × etanol aditivado).
+  const det = detailed();
+  const gKey = det ? ui.calc.gKey : null;
+  const eKey = det ? ui.calc.eKey : null;
+  const kG = s && gKey && Number.isFinite(s.bySub[gKey].kmpl) ? s.bySub[gKey] : null;
+  const kE = s && eKey && Number.isFinite(s.bySub[eKey].kmpl) ? s.bySub[eKey] : null;
+  const bySubType = !!(kG && kE);
+  const mG = bySubType ? kG : s && s.byClass.G;
+  const mE = bySubType ? kE : s && s.byClass.E;
+  const mRatio = mG && mE && Number.isFinite(mG.kmpl) && Number.isFinite(mE.kmpl) ? mE.kmpl / mG.kmpl : NaN;
+  const measured = Number.isFinite(mRatio);
   if (!ui.calc.mode) ui.calc.mode = measured ? 'measured' : 'default';
   if (ui.calc.mode === 'measured' && !measured) ui.calc.mode = 'default';
-  if (!ui.calc.pG && s && s.lastPrice.G) ui.calc.pG = inputNum(s.lastPrice.G.price, 2);
-  if (!ui.calc.pE && s && s.lastPrice.E) ui.calc.pE = inputNum(s.lastPrice.E.price, 2);
+  const priceOf = (cat, key) => (s && ((key && s.lastPrice[key]) || s.lastPrice[cat])) || null;
+  if (!ui.calc.pG && priceOf('G', gKey)) ui.calc.pG = inputNum(priceOf('G', gKey).price, 2);
+  if (!ui.calc.pE && priceOf('E', eKey)) ui.calc.pE = inputNum(priceOf('E', eKey).price, 2);
+  const nameG = gKey ? FUELS[gKey].short : 'Gasolina';
+  const nameE = eKey ? FUELS[eKey].short : 'Etanol';
 
   view.innerHTML = `<h1>Gasolina ou etanol?</h1>
     <div class="card">
+      ${det ? `<div class="field"><span>Tipos a comparar</span>
+        <div class="chips" id="cGKey">${FUELS_BY_CAT.G.map((k) => `<button class="chip ${k === gKey ? 'on' : ''}" data-gk="${k}"><span class="dot G"></span>${esc(FUELS[k].short)}</button>`).join('')}</div>
+        <div class="chips" id="cEKey" style="margin-top:6px">${FUELS_BY_CAT.E.map((k) => `<button class="chip ${k === eKey ? 'on' : ''}" data-ek="${k}"><span class="dot E"></span>${esc(FUELS[k].short)}</button>`).join('')}</div></div>` : ''}
       <div class="row-2">
-        <label class="field"><span><span class="dot G"></span> Gasolina</span><div class="input-affix pre"><span class="affix">R$</span><input id="cG" inputmode="decimal" placeholder="0,00" value="${esc(ui.calc.pG)}"></div></label>
-        <label class="field"><span><span class="dot E"></span> Etanol</span><div class="input-affix pre"><span class="affix">R$</span><input id="cE" inputmode="decimal" placeholder="0,00" value="${esc(ui.calc.pE)}"></div></label>
+        <label class="field"><span><span class="dot G"></span> ${esc(nameG)}</span><div class="input-affix pre"><span class="affix">R$</span><input id="cG" inputmode="decimal" placeholder="0,00" value="${esc(ui.calc.pG)}"></div></label>
+        <label class="field"><span><span class="dot E"></span> ${esc(nameE)}</span><div class="input-affix pre"><span class="affix">R$</span><input id="cE" inputmode="decimal" placeholder="0,00" value="${esc(ui.calc.pE)}"></div></label>
       </div>
       <div class="field"><span>Relação de rendimento etanol/gasolina</span>
         <div class="chips" id="cMode">
-          ${measured ? `<button class="chip ${ui.calc.mode === 'measured' ? 'on' : ''}" data-m="measured">Medida: ${pct(s.ratio, 1)}</button>` : ''}
+          ${measured ? `<button class="chip ${ui.calc.mode === 'measured' ? 'on' : ''}" data-m="measured">Medida: ${pct(mRatio, 1)}</button>` : ''}
           <button class="chip ${ui.calc.mode === 'default' ? 'on' : ''}" data-m="default">Referência ${pct(state.settings.defaultRatio)}</button>
           <button class="chip ${ui.calc.mode === 'custom' ? 'on' : ''}" data-m="custom">Personalizada</button>
         </div>
         <div class="input-affix ${ui.calc.mode === 'custom' ? '' : 'hidden'}" style="margin-top:8px"><input id="cR" inputmode="decimal" placeholder="70" value="${esc(ui.calc.custom)}"><span class="affix">%</span></div>
-        ${measured ? '' : '<div class="hint">A relação medida aparece quando houver ciclos válidos de gasolina e de etanol.</div>'}
+        ${measured ? (det && !bySubType ? '<div class="hint">Ainda não há ciclos medidos dos dois tipos escolhidos: a relação medida usa gasolina total × etanol total.</div>' : '') : '<div class="hint">A relação medida aparece quando houver ciclos válidos de gasolina e de etanol.</div>'}
       </div>
     </div>
     <div id="cOut" style="margin-top:12px"></div>`;
@@ -466,24 +516,24 @@ function viewCalc(view) {
     if ($('#cR')) ui.calc.custom = $('#cR').value;
     const pG = parseNum(ui.calc.pG); const pE = parseNum(ui.calc.pE);
     let o = {};
-    if (ui.calc.mode === 'measured') o = { kmplG: s.byClass.G.kmpl, kmplE: s.byClass.E.kmpl };
+    if (ui.calc.mode === 'measured') o = { kmplG: mG.kmpl, kmplE: mE.kmpl };
     else if (ui.calc.mode === 'custom') { const r = parseNum(ui.calc.custom); o = { ratio: r > 1 ? r / 100 : r, source: 'custom' }; }
     else o = { ratio: state.settings.defaultRatio, source: 'default' };
     if (ui.calc.mode === 'custom' && !(o.ratio > 0.3 && o.ratio < 1.2)) { out.innerHTML = '<p class="small muted">Informe uma relação entre 30% e 120%.</p>'; return; }
     const r = viability(pG, pE, o);
     if (!r) { out.innerHTML = '<p class="small muted">Informe os dois preços por litro.</p>'; return; }
     const C = v && v.tankCapacity;
-    const label = r.best === 'E' ? 'Etanol' : r.best === 'G' ? 'Gasolina' : 'Indiferente';
+    const label = r.best === 'E' ? nameE : r.best === 'G' ? nameG : 'Indiferente';
     const diffPct = Math.abs(1 - (r.priceRatio / r.ratio));
     out.innerHTML = `<div class="verdict ${r.best}"><div class="small muted">Mais econômico</div><div class="big">${label}</div>
         <div class="small">Preço do etanol = ${pct(r.priceRatio, 1)} do da gasolina · limite ${pct(r.ratio, 1)}</div>
-        ${r.best !== 'equal' ? `<div class="xs muted" style="margin-top:4px">${r.best === 'E' ? 'Etanol' : 'Gasolina'} ≈ ${pct(diffPct, 1)} mais barato por km</div>` : ''}</div>
+        ${r.best !== 'equal' ? `<div class="xs muted" style="margin-top:4px">${esc(label)} ≈ ${pct(diffPct, 1)} mais barato por km</div>` : ''}</div>
       <div class="card" style="margin-top:10px">
         <div class="fuel-row"><div class="name"><b>Etanol compensa até</b><div class="xs muted">com a gasolina a ${brl(pG)}</div></div><div class="big">${brl(r.breakEvenE)}</div></div>
         <div class="fuel-row"><div class="name"><b>Gasolina compensa até</b><div class="xs muted">com o etanol a ${brl(pE)}</div></div><div class="big">${brl(r.breakEvenG)}</div></div>
         ${Number.isFinite(r.costKmG) ? `
-        <div class="fuel-row"><span class="dot G"></span><div class="name"><b>Custo por km — gasolina</b><div class="xs muted">${fmt(s.byClass.G.kmpl, 2)} km/L medidos</div></div><div class="big">${brl(r.costKmG, 3)}</div></div>
-        <div class="fuel-row"><span class="dot E"></span><div class="name"><b>Custo por km — etanol</b><div class="xs muted">${fmt(s.byClass.E.kmpl, 2)} km/L medidos</div></div><div class="big">${brl(r.costKmE, 3)}</div></div>
+        <div class="fuel-row"><span class="dot G"></span><div class="name"><b>Custo por km — ${esc(nameG)}</b><div class="xs muted">${fmt(mG.kmpl, 2)} km/L medidos</div></div><div class="big">${brl(r.costKmG, 3)}</div></div>
+        <div class="fuel-row"><span class="dot E"></span><div class="name"><b>Custo por km — ${esc(nameE)}</b><div class="xs muted">${fmt(mE.kmpl, 2)} km/L medidos</div></div><div class="big">${brl(r.costKmE, 3)}</div></div>
         <div class="fuel-row"><div class="name"><b>Economia a cada 1.000 km</b></div><div class="big">${brl(r.saving1000, 2)}</div></div>` : ''}
         ${C ? `<div class="fuel-row"><div class="name"><b>Encher o tanque (${fmt(C, 0)} L)</b><div class="xs muted">gasolina / etanol</div></div><div class="big small">${brl(C * pG, 0)} / ${brl(C * pE, 0)}</div></div>` : ''}
       </div>
@@ -491,6 +541,15 @@ function viewCalc(view) {
   };
   ['#cG', '#cE'].forEach((id) => $(id).addEventListener('input', update));
   if ($('#cR')) $('#cR').addEventListener('input', update);
+  const pickType = (field, priceField, key, cat) => {
+    ui.calc[field] = key;
+    const lp = priceOf(cat, key);
+    ui.calc[priceField] = lp ? inputNum(lp.price, 2) : '';
+    if (ui.calc.mode === 'measured') ui.calc.mode = null;
+    render();
+  };
+  $$('[data-gk]', view).forEach((b) => b.addEventListener('click', () => { ui.calc.pE = $('#cE').value; pickType('gKey', 'pG', b.dataset.gk, 'G'); }));
+  $$('[data-ek]', view).forEach((b) => b.addEventListener('click', () => { ui.calc.pG = $('#cG').value; pickType('eKey', 'pE', b.dataset.ek, 'E'); }));
   $$('#cMode .chip').forEach((b) => b.addEventListener('click', () => { ui.calc.mode = b.dataset.m; ui.calc.pG = $('#cG').value; ui.calc.pE = $('#cE').value; render(); }));
   update();
 }
@@ -531,6 +590,8 @@ async function viewMore(view) {
         <button class="chip ${t === 'system' ? 'on' : ''}" data-t="system">Automático</button>
         <button class="chip ${t === 'light' ? 'on' : ''}" data-t="light">Claro</button>
         <button class="chip ${t === 'dark' ? 'on' : ''}" data-t="dark">Escuro</button></div></div>
+      <label class="switch-row" style="padding:0 0 12px"><div class="txt"><b>Detalhar tipos de combustível</b><small>Além de Gasolina total e Etanol total, mostra comum, aditivada e Podium no Painel, Histórico, Comparar e Calculadora</small></div>
+        <span class="switch"><input type="checkbox" id="detailSw" ${detailed() ? 'checked' : ''}><span class="tr"></span></span></label>
       <label class="field"><span>Tolerância para combustível “puro”</span>
         <select id="tol">${[0.02, 0.05, 0.1].map((x) => `<option value="${x}" ${state.settings.purityTol === x ? 'selected' : ''}>${pct(x)} de outro combustível</option>`).join('')}</select>
         <div class="hint">Ciclos com mais resíduo do outro combustível são classificados como mistura.</div></label>
@@ -546,7 +607,7 @@ async function viewMore(view) {
       <div class="muted xs" style="margin-top:6px">Os dados ficam apenas neste aparelho. Faça backups periódicos.</div>
     </div>
     ${methodology()}
-    <p class="xs muted" style="text-align:center;margin-top:24px">AutoLab · dados locais · v1.0</p>`;
+    <p class="xs muted" style="text-align:center;margin-top:24px">AutoLab · dados locais · v1.1</p>`;
 
   $$('[data-v]', view).forEach((b) => b.addEventListener('click', () => vehicleForm(state.vehicles.find((v) => v.id === b.dataset.v))));
   $('#addV').onclick = () => vehicleForm();
@@ -555,6 +616,7 @@ async function viewMore(view) {
   $('#bkp').onclick = doBackup;
   $('#restoreFile').onchange = (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) restoreFromFile(f); };
   $$('#themeChips .chip').forEach((b) => b.addEventListener('click', () => commit((s) => { s.settings.theme = b.dataset.t; })));
+  $('#detailSw').onchange = (e) => commit((s) => { s.settings.detailSubtypes = e.target.checked; });
   $('#tol').onchange = (e) => commit((s) => { s.settings.purityTol = Number(e.target.value); });
   $('#refRatio').onchange = (e) => {
     const r = parseNum(e.target.value) / 100;
@@ -811,13 +873,13 @@ const toCSV = (rows) => `﻿${rows.map((r) => r.map(csvCell).join(';')).join('\r
 
 function exportFuelingsCSV() {
   if (!state.fuelings.length) return toast('Não há abastecimentos para exportar.');
-  const rows = [['veiculo', 'data', 'hodometro_km', 'combustivel', 'tipo', 'volume_l', 'preco_l', 'total_rs', 'posto', 'abastecimento_anterior_nao_registrado', 'fecha_ciclo_km_l', 'classe_ciclo', 'observacoes']];
+  const rows = [['veiculo', 'data', 'hodometro_km', 'combustivel', 'combustivel_total', 'tipo', 'volume_l', 'preco_l', 'total_rs', 'posto', 'abastecimento_anterior_nao_registrado', 'fecha_ciclo_km_l', 'classe_ciclo', 'observacoes']];
   for (const v of state.vehicles) {
     const a = analyze(v, state.fuelings, calcOpts());
     const byEnd = new Map(a.cycles.map((c) => [c.endId, c]));
     for (const f of a.fuelings) {
       const c = byEnd.get(f.id);
-      rows.push([v.name, f.date, csvNum(f.odometer, 1), FUELS[f.fuel].label, f.full ? 'completo' : 'parcial', csvNum(f.volume, 3), csvNum(f.unitPrice, 3), csvNum(fuelingTotal(f), 2), f.station, f.missedBefore ? 'sim' : 'nao',
+      rows.push([v.name, f.date, csvNum(f.odometer, 1), FUELS[f.fuel].label, fuelName(f.fuel, false), f.full ? 'completo' : 'parcial', csvNum(f.volume, 3), csvNum(f.unitPrice, 3), csvNum(fuelingTotal(f), 2), f.station, f.missedBefore ? 'sim' : 'nao',
         c && c.valid ? csvNum(c.kmpl, 3) : '', c ? CLASSES[c.cls].label : '', f.notes]);
     }
   }
@@ -826,12 +888,12 @@ function exportFuelingsCSV() {
 }
 
 function exportCyclesCSV() {
-  const rows = [['veiculo', 'data_inicio', 'data_fim', 'hodometro_inicio', 'hodometro_fim', 'distancia_km', 'volume_l', 'km_l', 'l_100km', 'custo_consumido_rs', 'pago_no_ciclo_rs', 'rs_km', 'parciais', 'combustivel_consumido', 'etanol_min_pct', 'etanol_max_pct', 'valido', 'observacoes']];
+  const rows = [['veiculo', 'data_inicio', 'data_fim', 'hodometro_inicio', 'hodometro_fim', 'distancia_km', 'volume_l', 'km_l', 'l_100km', 'custo_consumido_rs', 'pago_no_ciclo_rs', 'rs_km', 'parciais', 'combustivel_consumido', 'tipo_consumido', 'etanol_min_pct', 'etanol_max_pct', 'valido', 'observacoes']];
   for (const v of state.vehicles) {
     const a = analyze(v, state.fuelings, calcOpts());
     for (const c of a.cycles) {
       rows.push([v.name, c.startDate, c.endDate, csvNum(c.startOdo, 1), csvNum(c.endOdo, 1), csvNum(c.distance, 1), csvNum(c.volume, 3), csvNum(c.kmpl, 3), csvNum(c.l100, 3), csvNum(c.cost, 2), csvNum(c.purchased, 2), csvNum(c.costPerKm, 4), c.partials,
-        CLASSES[c.cls].label, csvNum(c.burned.lo * 100, 1), csvNum(c.burned.hi * 100, 1), c.valid ? 'sim' : 'nao', c.flags.join(' | ')]);
+        CLASSES[c.cls].label, c.fuelKey ? FUELS[c.fuelKey].label : ((c.cls === 'G' || c.cls === 'E') ? 'misturado' : ''), csvNum(c.burned.lo * 100, 1), csvNum(c.burned.hi * 100, 1), c.valid ? 'sim' : 'nao', c.flags.join(' | ')]);
     }
   }
   if (rows.length === 1) return toast('Ainda não há ciclos para exportar.');
