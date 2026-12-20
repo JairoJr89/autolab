@@ -330,6 +330,7 @@ function buildCycle(fl, a, b, compStart, priceStart, C, opts, hasError) {
   // Combustível comprado no fechamento ≠ combustível efetivamente consumido no trecho
   const endCat = fuelCat(end.fuel);
   const fuelKey = cycleFuelKey(start, fills, cls);
+  const station = cycleStation(start, fills);
   const boughtDiffers = (cls === 'G' || cls === 'E') && endCat && endCat !== cls;
 
   return {
@@ -354,6 +355,7 @@ function buildCycle(fl, a, b, compStart, priceStart, C, opts, hasError) {
     tankAfter,
     tankPriceAfter,
     cls,
+    station,       // posto que abasteceu o trecho, se identificável; senão null
     fuelKey,       // tipo (comum/aditivada/Podium) consumido, se identificável; senão null
     transition,
     boughtDiffers,
@@ -382,6 +384,72 @@ export function cycleFuelKey(start, fills, cls) {
   let best = null;
   for (const k of Object.keys(vol)) if (!best || vol[k] > vol[best]) best = k;
   return best && vol[best] / tot >= SUBTYPE_SHARE - EPS ? best : null;
+}
+
+/** Chave do posto: ignora maiúsculas, acentos e espaços extras ("Shell  Centro" = "shell centro"). */
+export const stationKey = (name) => String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .trim().replace(/\s+/g, ' ').toLowerCase();
+
+/** Posto do ciclo: o que forneceu ≥ 80% do volume que abasteceu o trecho (mesma regra do tipo). */
+export function cycleStation(start, fills) {
+  const src = [start, ...fills.slice(0, -1)];
+  const vol = {};
+  let tot = 0;
+  for (const f of src) {
+    const w = f.volume > 0 ? f.volume : 0;
+    tot += w;
+    const k = stationKey(f.station);
+    if (k) vol[k] = (vol[k] || 0) + w;
+  }
+  if (!(tot > 0)) return null;
+  let best = null;
+  for (const k of Object.keys(vol)) if (!best || vol[k] > vol[best]) best = k;
+  return best && vol[best] / tot >= SUBTYPE_SHARE - EPS ? best : null;
+}
+
+/** Mínimo de ciclos medidos para o km/L de um posto ser considerado confiável. */
+export const STATION_MIN_CYCLES = 3;
+
+/**
+ * Ranking de postos para uma categoria (G/E) ou um tipo (ex.: gasolina_aditivada).
+ * R$/L vem de todas as compras no posto; km/L e R$/km, dos ciclos puros válidos
+ * abastecidos nele. Ordena por R$/km (os com poucos ciclos vão depois), e os sem
+ * medição por R$/L.
+ */
+export function stationRanking(fuelings, cycles, filter) {
+  const match = (fuel) => (FUELS[filter] ? fuel === filter : fuelCat(fuel) === filter);
+  const map = new Map();
+  const get = (k) => {
+    if (!map.has(k)) map.set(k, { key: k, name: '', lastDate: '', count: 0, volume: 0, total: 0, cycles: [] });
+    return map.get(k);
+  };
+  for (const f of fuelings) {
+    const k = stationKey(f.station);
+    if (!k || !match(f.fuel)) continue;
+    const r = get(k);
+    r.count += 1;
+    r.volume += f.volume || 0;
+    r.total += fuelingTotal(f);
+    if (String(f.date) >= r.lastDate) { r.lastDate = String(f.date); r.name = String(f.station).trim(); }
+  }
+  for (const c of cycles) {
+    if (!c.valid || !c.station || !map.has(c.station)) continue;
+    const ok = FUELS[filter] ? c.fuelKey === filter : c.cls === filter;
+    if (ok) map.get(c.station).cycles.push(c);
+  }
+  const rows = [...map.values()].map((r) => {
+    const a = aggregate(r.cycles);
+    return {
+      key: r.key, name: r.name, count: r.count, volume: r.volume, total: r.total,
+      avgPrice: r.volume > 0 ? r.total / r.volume : NaN,
+      cycles: a.count, distance: a.distance, kmpl: a.kmpl, costPerKm: a.costPerKm,
+      reliable: a.count >= STATION_MIN_CYCLES,
+    };
+  });
+  const tier = (r) => (Number.isFinite(r.costPerKm) ? (r.reliable ? 0 : 1) : 2);
+  return rows.sort((a, b) => (tier(a) - tier(b))
+    || (tier(a) < 2 ? a.costPerKm - b.costPerKm : (a.avgPrice || Infinity) - (b.avgPrice || Infinity))
+    || a.name.localeCompare(b.name));
 }
 
 /** Agregação ponderada: Σ km / Σ L. */

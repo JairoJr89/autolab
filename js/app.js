@@ -1,5 +1,5 @@
 import {
-  FUELS, FUELS_BY_CAT, fuelName, CLASSES, DEFAULTS, analyze, viability, parseNum, parseOdometer, fuelingTotal, round, sortFuelings, classify,
+  FUELS, FUELS_BY_CAT, fuelName, CLASSES, DEFAULTS, analyze, stationRanking, STATION_MIN_CYCLES, viability, parseNum, parseOdometer, fuelingTotal, round, sortFuelings, classify,
 } from './calc.js';
 import {
   openStore, loadState, saveState, snapshot, autoSnapshot, listSnapshots, getSnapshot, buildBackup, parseBackup, uid,
@@ -9,7 +9,7 @@ import { cycleChart, monthlyChart } from './charts.js';
 /* ======================= estado ======================= */
 let state;
 let storeInfo;
-const ui = { view: 'dashboard', histTab: 'fuelings', calc: { pG: '', pE: '', mode: null, custom: '', gKey: 'gasolina', eKey: 'etanol' } };
+const ui = { view: 'dashboard', histTab: 'fuelings', calc: { pG: '', pE: '', mode: null, custom: '', gKey: 'gasolina', eKey: 'etanol' }, rank: { open: false, filter: 'G' } };
 let cache = { key: null, result: null };
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -448,9 +448,38 @@ function viewCompare(view) {
       ${['G', 'E'].map((cat) => tr(cat, CAT_TOTAL[cat], s.byCat[cat]) + (detailed() ? subRowsOf(cat).map((fk) => tr(cat, FUELS[fk].label, s.byFuel[fk], true)).join('') : '')).join('')}
       </tbody></table></div><p class="xs muted" style="margin:8px 0 0">Preço médio ponderado pelo volume. Compras não equivalem ao consumo de cada combustível.</p></div>`;
   }
+  html += stationRankingCard(a);
   html += methodology();
   view.innerHTML = html;
   bindDetailChips(view);
+  const det = $('#rankBox', view);
+  if (det) {
+    det.addEventListener('toggle', () => { ui.rank.open = det.open; });
+    $$('[data-rk]', det).forEach((b) => b.addEventListener('click', () => { ui.rank.filter = b.dataset.rk; ui.rank.open = true; render(); }));
+  }
+}
+
+/** Ranking de postos: informação extra, recolhida por padrão e só exibida se houver postos informados. */
+function stationRankingCard(a) {
+  if (!a.fuelings.some((f) => f.station)) return '';
+  const opts = detailed() ? [...FUELS_BY_CAT.G, ...FUELS_BY_CAT.E] : ['G', 'E'];
+  if (!opts.includes(ui.rank.filter)) {
+    const cur = ui.rank.filter;
+    ui.rank.filter = FUELS[cur] ? FUELS[cur].cat : FUELS_BY_CAT[cur === 'E' ? 'E' : 'G'][0];
+  }
+  const f = ui.rank.filter;
+  const optLabel = (k) => (FUELS[k] ? FUELS[k].short : k === 'G' ? 'Gasolina' : 'Etanol');
+  const optCat = (k) => (FUELS[k] ? FUELS[k].cat : k);
+  const rows = stationRanking(a.fuelings, a.cycles, f);
+  const best = rows[0] && rows[0].reliable ? rows[0].key : null;
+  const body = rows.length ? `<div class="table-wrap"><table><thead><tr><th>Posto</th><th>R$/L</th><th>km/L</th><th>R$/km</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr><td>${esc(r.name)}${r.key === best ? ' 🥇' : ''}<div class="xs muted">${r.count} abast.${r.cycles ? ` · ${r.cycles} ciclo(s)` : ''}</div>${r.cycles && !r.reliable ? '<div class="xs" style="color:var(--warn)">poucos dados</div>' : ''}</td>
+      <td>${fmt(r.avgPrice, 2)}</td><td>${fmt(r.kmpl, 1)}</td><td>${Number.isFinite(r.costPerKm) ? `<b>${fmt(r.costPerKm, 3)}</b>` : '—'}</td></tr>`).join('')}
+    </tbody></table></div>` : `<p class="small muted" style="margin:0">Nenhum abastecimento de ${esc(optLabel(f).toLowerCase())} com posto informado.</p>`;
+  return `<h2>Postos</h2><details class="card method" id="rankBox" ${ui.rank.open ? 'open' : ''}><summary>Ranking de postos</summary>
+    <div class="chips" style="margin:10px 0">${opts.map((k) => `<button class="chip ${k === f ? 'on' : ''}" data-rk="${k}"><span class="dot ${optCat(k)}"></span>${esc(optLabel(k))}</button>`).join('')}</div>
+    ${body}
+    <p class="xs muted" style="margin:8px 0 0">Ordenado pelo custo por km. R$/L considera todas as compras no posto; km/L e R$/km, só os ciclos puros abastecidos nele (≥ 80% do volume do trecho). Com menos de ${STATION_MIN_CYCLES} ciclos a média ainda não é confiável e o posto fica depois. Preencha o campo opcional “Posto” ao abastecer para alimentar o ranking.</p></details>`;
 }
 
 function methodology() {
