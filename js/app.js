@@ -6,6 +6,8 @@ import {
 } from './store.js';
 import { cycleChart, monthlyChart } from './charts.js';
 
+const APP_VERSION = '1.2';
+
 /* ======================= estado ======================= */
 let state;
 let storeInfo;
@@ -587,6 +589,21 @@ function viewCalc(view) {
 async function viewMore(view) {
   const t = state.settings.theme;
   view.innerHTML = `${storageBanner()}<h1>Mais</h1>
+    <h2>Preferências</h2>
+    <div class="card">
+      <label class="switch-row" style="padding:0 0 12px"><div class="txt"><b>Detalhar tipos de combustível</b><small>Além de Gasolina total e Etanol total, mostra comum, aditivada e Podium no Painel, Histórico, Comparar e Calculadora</small></div>
+        <span class="switch"><input type="checkbox" id="detailSw" ${detailed() ? 'checked' : ''}><span class="tr"></span></span></label>
+      <div class="field"><span>Tema</span><div class="chips" id="themeChips">
+        <button class="chip ${t === 'system' ? 'on' : ''}" data-t="system">Automático</button>
+        <button class="chip ${t === 'light' ? 'on' : ''}" data-t="light">Claro</button>
+        <button class="chip ${t === 'dark' ? 'on' : ''}" data-t="dark">Escuro</button></div></div>
+      <label class="field"><span>Tolerância para combustível “puro”</span>
+        <select id="tol">${[0.02, 0.05, 0.1].map((x) => `<option value="${x}" ${state.settings.purityTol === x ? 'selected' : ''}>${pct(x)} de outro combustível</option>`).join('')}</select>
+        <div class="hint">Ciclos com mais resíduo do outro combustível são classificados como mistura.</div></label>
+      <label class="field" style="margin-bottom:0"><span>Relação de referência etanol/gasolina</span>
+        <div class="input-affix"><input id="refRatio" inputmode="decimal" value="${esc(inputNum(state.settings.defaultRatio * 100, 1))}"><span class="affix">%</span></div></label>
+    </div>
+
     <h2>Veículos</h2>
     <div class="list">${state.vehicles.map((v) => {
       const n = state.fuelings.filter((f) => f.vehicleId === v.id).length;
@@ -613,21 +630,6 @@ async function viewMore(view) {
     <div class="list" id="snaps"><div class="item static"><div class="main muted small">Carregando…</div></div></div>
     <p class="xs muted" style="margin:6px 2px">Criados diariamente e antes de operações destrutivas. Ficam neste aparelho: não substituem o backup em arquivo.</p>
 
-    <h2>Preferências</h2>
-    <div class="card">
-      <div class="field"><span>Tema</span><div class="chips" id="themeChips">
-        <button class="chip ${t === 'system' ? 'on' : ''}" data-t="system">Automático</button>
-        <button class="chip ${t === 'light' ? 'on' : ''}" data-t="light">Claro</button>
-        <button class="chip ${t === 'dark' ? 'on' : ''}" data-t="dark">Escuro</button></div></div>
-      <label class="switch-row" style="padding:0 0 12px"><div class="txt"><b>Detalhar tipos de combustível</b><small>Além de Gasolina total e Etanol total, mostra comum, aditivada e Podium no Painel, Histórico, Comparar e Calculadora</small></div>
-        <span class="switch"><input type="checkbox" id="detailSw" ${detailed() ? 'checked' : ''}><span class="tr"></span></span></label>
-      <label class="field"><span>Tolerância para combustível “puro”</span>
-        <select id="tol">${[0.02, 0.05, 0.1].map((x) => `<option value="${x}" ${state.settings.purityTol === x ? 'selected' : ''}>${pct(x)} de outro combustível</option>`).join('')}</select>
-        <div class="hint">Ciclos com mais resíduo do outro combustível são classificados como mistura.</div></label>
-      <label class="field" style="margin-bottom:0"><span>Relação de referência etanol/gasolina</span>
-        <div class="input-affix"><input id="refRatio" inputmode="decimal" value="${esc(inputNum(state.settings.defaultRatio * 100, 1))}"><span class="affix">%</span></div></label>
-    </div>
-
     <h2>Armazenamento</h2>
     <div class="card small">
       <div>Local: <b>${esc(storeInfo.kind)}</b></div>
@@ -636,7 +638,7 @@ async function viewMore(view) {
       <div class="muted xs" style="margin-top:6px">Os dados ficam apenas neste aparelho. Faça backups periódicos.</div>
     </div>
     ${methodology()}
-    <p class="xs muted" style="text-align:center;margin-top:24px">AutoLab · dados locais · v1.1</p>`;
+    <p class="xs muted" style="text-align:center;margin-top:24px">AutoLab · dados locais · v${APP_VERSION}</p>`;
 
   $$('[data-v]', view).forEach((b) => b.addEventListener('click', () => vehicleForm(state.vehicles.find((v) => v.id === b.dataset.v))));
   $('#addV').onclick = () => vehicleForm();
@@ -991,7 +993,18 @@ async function init() {
   autoSnapshot(state).catch(() => {});
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    // Quando uma versão nova do app é publicada, o service worker novo assume e a
+    // página recarrega uma vez sozinha (só se já havia uma versão anterior ativa).
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded) return;
+      reloaded = true;
+      location.reload();
+    });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .then((reg) => { reg.update().catch(() => {}); document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); }); })
+      .catch(() => {});
   }
 }
 
